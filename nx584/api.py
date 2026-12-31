@@ -154,6 +154,13 @@ def put_user(user):
 def get_events():
     index = int(flask.request.args.get('index', 0))
     timeout = int(flask.request.args.get('timeout', 10))
+    if not CONTROLLER.event_queue.follows(index):
+        # Restarted since this client asked last. Its number would be ahead of
+        # ours, and it would wait for news that never comes.
+        index, events = CONTROLLER.current_state()
+        LOG.info('Client is not up to date, sending all %i zones' % len(events))
+        return flask.Response(json.dumps({'events': events, 'index': index}),
+                              mimetype='application/json')
     events = CONTROLLER.event_queue.get(index, timeout=timeout)
     if events:
         index = events[-1].number

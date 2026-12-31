@@ -17,6 +17,7 @@ class EventQueue(object):
         self._length = length
         self._index = start
         self._condition = threading.Condition()
+        self._start = start
         self._min = start
         self._max = start
 
@@ -32,6 +33,16 @@ class EventQueue(object):
     @property
     def current(self):
         return self._max
+
+    def follows(self, index):
+        """True if a client that has seen everything up to index can go on.
+
+        False if its number is not from this queue (the server was restarted
+        since) or if events it has not seen are gone already.
+        """
+        with self._condition:
+            return (self._start <= index <= self._max and
+                    (not self._queue or index >= self._min - 1))
 
     def get(self, index, timeout=None):
         self._condition.acquire()

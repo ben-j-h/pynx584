@@ -384,7 +384,9 @@ class NXController(object):
         self.extensions = [ext_mgr[name] for name in ext_mgr.names()]
         LOG.info('Loaded extensions %s' % ext_mgr.names())
         self._load_config()
-        self.event_queue = event_queue.EventQueue(100)
+        # Numbers go on from the clock, so that one from before a restart can
+        # never be mistaken for one of ours
+        self.event_queue = event_queue.EventQueue(100, start=int(time.time()))
         try:
             self.zone_name_update = self._config.getboolean('config', 'zone_name_update')
         except configparser.NoOptionError:
@@ -591,15 +593,26 @@ class NXController(object):
         LOG.debug('Zone %i (%s) %s %s' % (zone.number, zone.name,
                                           zone.condition_flags,
                                           zone.type_flags))
-        event = {'type': 'zone_status',
-                 'timestamp': datetime.datetime.now().isoformat(),
-                 'zone': zone.number,
-                 'zone_state': zone.state,
-                 'zone_flags': zone.condition_flags,
-             }
-        self.event_queue.push(event)
+        self.event_queue.push(self._zone_event(zone))
         for ext in self.extensions:
             ext.obj.zone_status(zone)
+
+    @staticmethod
+    def _zone_event(zone):
+        return {'type': 'zone_status',
+                'timestamp': datetime.datetime.now().isoformat(),
+                'zone': zone.number,
+                'zone_state': zone.state,
+                'zone_flags': zone.condition_flags,
+                }
+
+    def current_state(self):
+        """(index, events): every zone as it is now, for a client that cannot
+        go on from where it was. Changes from index on are ordinary events."""
+        index = self.event_queue.current
+        return index, [self._zone_event(zone)
+                       for _, zone in sorted(self.zones.items())
+                       if zone.state is not None]
 
     def _send_flag_notifications(self, flags_section, flags_key, asserted,
                                  deasserted, email_fn):

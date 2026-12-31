@@ -285,6 +285,9 @@ class StreamWrapper(object):
 
         self._s = None
         self.protocol = None
+        # Counts the connections made, so the controller can tell that the
+        # stream was replaced and that it may have missed messages
+        self.generation = 0
         self.connect()
 
     def connect(self):
@@ -296,6 +299,7 @@ class StreamWrapper(object):
                     self.protocol = NXBinary(self._s)
                 else:
                     self.protocol = NXASCII(self._s)
+                self.generation += 1
                 LOG.info('Connected')
                 return True
             sleep_time = min(60, sleep_time + 5)
@@ -336,7 +340,7 @@ class StreamWrapper(object):
             LOG.warning('Failed to send frame; reconnecting')
             self.reconnect()
             # Try to re-send if we reconnect so we don't lose this event
-            self.protocol.write(data)
+            self.protocol.write_frame(data)
 
 
 class SocketWrapper(StreamWrapper):
@@ -390,6 +394,13 @@ class NXController(object):
                 'config', 'idle_time_heartbeat_seconds')
         except configparser.NoOptionError:
             self._idle_time_heartbeat_seconds = 120
+        try:
+            # How long the panel may take to answer a heartbeat before the
+            # connection is considered dead (0 = never)
+            self._heartbeat_timeout_seconds = self._config.getint(
+                'config', 'heartbeat_timeout_seconds')
+        except configparser.NoOptionError:
+            self._heartbeat_timeout_seconds = 30
 
     def connect(self):
         if '/' in self._portspec[0] or 'COM' in self._portspec[0]:
@@ -795,6 +806,18 @@ class NXController(object):
     def generate_heartbeat_activity(self):
         self.get_system_status()
 
+    def _resync(self, max_zone):
+        """Ask for the state of everything again after a reconnect.
+
+        Whatever the panel sent while we were not connected is lost, and it
+        only reports changes: a door opened in the meantime would stay closed
+        here until it is closed and opened again.
+        """
+        LOG.info('Reconnected, requesting the current state again')
+        self.get_system_status()
+        for i in range(1, max_zone + 1):
+            self.get_zone_status(i)
+
     def controller_loop(self):
         self.set_time()
         self.get_system_status()
@@ -811,10 +834,28 @@ class NXController(object):
                 self.get_zone_name(i)
 
         watchdog = time.time()
+        heartbeat_sent = None
+        generation = self._ser.generation
 
         while self.running:
             frame = self.process_next()
+            if self._ser.generation != generation:
+                generation = self._ser.generation
+                heartbeat_sent = None
+                watchdog = time.time()
+                self._resync(max_zone)
             if frame is None:
+                if (heartbeat_sent and self._heartbeat_timeout_seconds and
+                        time.time() - heartbeat_sent >
+                        self._heartbeat_timeout_seconds):
+                    # A TCP connection whose peer went away without closing
+                    # it (e.g. a switch in between restarted) looks idle for
+                    # many minutes. Unanswered heartbeats give it away.
+                    LOG.warning('No answer to the heartbeat for %i sec; '
+                                'reconnecting' % (time.time() - heartbeat_sent))
+                    heartbeat_sent = None
+                    self._ser.reconnect()
+                    continue
                 if time.time() - watchdog < self._idle_time_heartbeat_seconds:
                     self._run_queue()
                 else:
@@ -823,8 +864,10 @@ class NXController(object):
                     LOG.info('No activity for a while, heartbeating')
                     self.generate_heartbeat_activity()
                     watchdog = time.time()
+                    heartbeat_sent = heartbeat_sent or time.time()
                 continue
             watchdog = time.time()
+            heartbeat_sent = None
             LOG.debug('Received: %i %s (data %s)' % (frame.msgtype,
                                                      frame.type_name,
                                                      frame.data))

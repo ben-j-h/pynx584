@@ -111,6 +111,11 @@ it with zone names::
  # Defaults to 120 seconds
  # idle_time_heartbeat_seconds = 20
 
+ # How long the panel may take to answer that heartbeat. After that the
+ # connection is considered dead, and it is made again (0 = never)
+ # Defaults to 30 seconds
+ # heartbeat_timeout_seconds = 30
+
  [email]
  fromaddr = security@foo.com
  smtphost = imap.foo.com
